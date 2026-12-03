@@ -1,0 +1,2 @@
+-keep class org.xbill.DNS.** { *; }
+-dontwarn org.xbill.DNS.**
