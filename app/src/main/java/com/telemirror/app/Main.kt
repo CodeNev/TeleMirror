@@ -25,8 +25,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.navigation.NavType
 import androidx.navigation.compose.*
 import androidx.navigation.navArgument
-import com.telemirror.app.data.AppDatabase
-import com.telemirror.app.data.NetworkConfig
+import com.telemirror.app.data.*
 import com.telemirror.app.ui.*
 import com.telemirror.app.vm.AppViewModel
 import com.telemirror.app.vm.TeleRoxyViewModel
@@ -40,6 +39,7 @@ class TeleMirrorApp : Application() {
     val db by lazy { AppDatabase.get(this) }
     override fun onCreate() {
         super.onCreate()
+        Prefs.init(this)
         appScope.launch {
             db.dnsDao().active()?.let { NetworkConfig.activeDns = it.dnsAddress }
         }
@@ -51,14 +51,30 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val app = application as TeleMirrorApp
-        setContent { TeleMirrorTheme { RootNav(app) } }
+        setContent { RootHost(app) }
+    }
+}
+
+@Composable
+private fun RootHost(app: TeleMirrorApp) {
+    var themeKey by remember { mutableStateOf(Prefs.theme()) }
+    var locked by remember { mutableStateOf(Prefs.lockEnabled()) }
+
+    TeleMirrorTheme(themeKey) {
+        if (locked) {
+            LockScreen(onUnlock = { locked = false })
+        } else {
+            RootNav(app, themeKey, onThemeChange = { themeKey = it }, onLockChanged = {
+                locked = Prefs.lockEnabled()
+            })
+        }
     }
 }
 
 private data class TabItem(val route: String, val label: String, val icon: ImageVector)
 
 @Composable
-private fun RootNav(app: TeleMirrorApp) {
+private fun RootNav(app: TeleMirrorApp, themeKey: String, onThemeChange: (String) -> Unit, onLockChanged: () -> Unit) {
     val nav = rememberNavController()
     val tabs = listOf(
         TabItem("home", "خانه", Icons.Filled.Home),
@@ -80,21 +96,18 @@ private fun RootNav(app: TeleMirrorApp) {
             bottomBar = { if (showBar) BottomBar(nav, tabs, current) }
         ) { pad ->
             NavHost(nav, startDestination = "home", modifier = Modifier.padding(pad)) {
-                composable("home") {
-                    HomeScreen(vm = appVm, onChannelOpen = { nav.navigate("channel/$it") })
-                }
-                composable(
-                    "channel/{username}",
+                composable("home") { HomeScreen(vm = appVm, onChannelOpen = { nav.navigate("channel/$it") }) }
+                composable("channel/{username}",
                     arguments = listOf(navArgument("username") { type = NavType.StringType })
                 ) { entry ->
-                    ChannelScreen(
-                        vm = appVm,
-                        username = entry.arguments?.getString("username") ?: "",
-                        onBack = { nav.popBackStack() }
-                    )
+                    ChannelScreen(vm = appVm, username = entry.arguments?.getString("username") ?: "",
+                        onBack = { nav.popBackStack() })
                 }
                 composable("teleroxy") { TeleRoxyScreen(trVm) }
-                composable("settings") { SettingsScreen(appVm) }
+                composable("settings") {
+                    SettingsScreen(vm = appVm, currentTheme = themeKey,
+                        onThemeChange = onThemeChange, onLockChanged = onLockChanged)
+                }
             }
         }
     }
@@ -102,34 +115,23 @@ private fun RootNav(app: TeleMirrorApp) {
 
 @Composable
 private fun BottomBar(nav: androidx.navigation.NavHostController, tabs: List<TabItem>, current: String) {
-    Surface(color = DarkSurface.copy(alpha = 0.92f), tonalElevation = 8.dp) {
-        Row(
-            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly
-        ) {
+    Surface(color = DarkSurface.copy(alpha = 0.95f), tonalElevation = 8.dp) {
+        Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly) {
             tabs.forEach { tab ->
                 val selected = current == tab.route
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.weight(1f).padding(4.dp)
-                ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.weight(1f).padding(4.dp)) {
                     FilledIconButton(
-                        onClick = {
-                            if (!selected) nav.navigate(tab.route) {
-                                popUpTo("home"); launchSingleTop = true
-                            }
-                        },
+                        onClick = { if (!selected) nav.navigate(tab.route) { popUpTo("home"); launchSingleTop = true } },
                         colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = if (selected) SwampGreen else Color.Transparent,
+                            containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
                             contentColor = if (selected) Color.White else TextSecondary
                         )
                     ) { Icon(tab.icon, tab.label) }
                     Spacer(Modifier.height(2.dp))
-                    Text(
-                        tab.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (selected) SwampGreenMint else TextSecondary
-                    )
+                    Text(tab.label, style = MaterialTheme.typography.labelSmall,
+                        color = if (selected) MaterialTheme.colorScheme.primary else TextSecondary)
                 }
             }
         }
