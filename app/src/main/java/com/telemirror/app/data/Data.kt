@@ -10,7 +10,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.Jsoup
 import org.xbill.DNS.ARecord
-import org.xbill.DNS.DnsClass
+import org.xbill.DNS.DClass
 import org.xbill.DNS.Message
 import org.xbill.DNS.Name
 import org.xbill.DNS.Record
@@ -129,7 +129,7 @@ class CustomDnsResolver(private val server: String) : Dns {
 
             val fqdn = if (hostname.endsWith(".")) hostname else "$hostname."
             val name = Name.fromString(fqdn)
-            val query = Message.newQuery(Record.newRecord(name, Type.A, DnsClass.IN))
+            val query = Message.newQuery(Record.newRecord(name, Type.A, DClass.IN))
 
             val response = resolver.send(query)
             val addrs = response.getSection(Section.ANSWER)
