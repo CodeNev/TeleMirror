@@ -10,10 +10,15 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.Jsoup
 import org.xbill.DNS.ARecord
-import org.xbill.DNS.Lookup
+import org.xbill.DNS.DnsClass
+import org.xbill.DNS.Message
+import org.xbill.DNS.Name
+import org.xbill.DNS.Record
+import org.xbill.DNS.Section
 import org.xbill.DNS.SimpleResolver
 import org.xbill.DNS.Type
 import java.net.InetAddress
+import java.time.Duration
 import java.util.concurrent.TimeUnit
 
 // ═══════════════ Models ═══════════════
@@ -111,15 +116,30 @@ object NetworkConfig {
     }
 }
 
+/**
+ * Resolver اختصاصی TeleRoxy — سازگار با dnsjava 3.x.
+ * از SimpleResolver.send(Message) استفاده می‌کند (API عمومی) و هیچ حالت سراسری‌ای تغییر نمی‌دهد.
+ * در صورت خطا، به Dns.SYSTEM برمی‌گردد تا درخواست متوقف نشود.
+ */
 class CustomDnsResolver(private val server: String) : Dns {
     override fun lookup(hostname: String): List<InetAddress> {
         return try {
-            val resolver = SimpleResolver(server).apply { timeout = 5; setPort(53) }
-            val lookup = Lookup(hostname, Type.A).apply { this.resolver = resolver }
-            val records = lookup.run() ?: return Dns.SYSTEM.lookup(hostname)
-            val addrs = records.filterIsInstance<ARecord>().mapNotNull { it.address }
+            val resolver = SimpleResolver(server)
+            resolver.timeout = Duration.ofSeconds(5)
+
+            val fqdn = if (hostname.endsWith(".")) hostname else "$hostname."
+            val name = Name.fromString(fqdn)
+            val query = Message.newQuery(Record.newRecord(name, Type.A, DnsClass.IN))
+
+            val response = resolver.send(query)
+            val addrs = response.getSection(Section.ANSWER)
+                .filterIsInstance<ARecord>()
+                .mapNotNull { it.address }
+
             if (addrs.isEmpty()) Dns.SYSTEM.lookup(hostname) else addrs
-        } catch (_: Exception) { Dns.SYSTEM.lookup(hostname) }
+        } catch (_: Exception) {
+            Dns.SYSTEM.lookup(hostname)
+        }
     }
 }
 
