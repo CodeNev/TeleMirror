@@ -10,10 +10,14 @@ import kotlinx.coroutines.launch
 class AppViewModel(private val app: TeleMirrorApp) : ViewModel() {
     private val channelDao = app.db.channelDao()
     private val postDao = app.db.postDao()
+    private val noteDao = app.db.savedNoteDao()
 
+    // ─── Search ───
     private val _search = MutableStateFlow("")
     val search: StateFlow<String> = _search
+    fun onSearch(q: String) { _search.value = q }
 
+    // ─── Channels ───
     val channels: StateFlow<List<Channel>> = channelDao.all()
         .combine(_search) { list, q ->
             if (q.isBlank()) list else list.filter {
@@ -21,8 +25,7 @@ class AppViewModel(private val app: TeleMirrorApp) : ViewModel() {
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    fun onSearch(q: String) { _search.value = q }
-
+    // ─── Add Channel ───
     private val _addLoading = MutableStateFlow(false)
     val addLoading: StateFlow<Boolean> = _addLoading
     private val _addError = MutableStateFlow<String?>(null)
@@ -37,17 +40,19 @@ class AppViewModel(private val app: TeleMirrorApp) : ViewModel() {
         viewModelScope.launch {
             _addLoading.value = true
             _addError.value = null
-            val info = TeleMirrorApi.fetchChannelInfo(username)
-            if (info == null) {
-                _addLoading.value = false
-                _addError.value = "کانال پیدا نشد یا در دسترس نیست"
-                return@launch
-            }
-            channelDao.upsert(info)
-            val posts = TeleMirrorApi.fetchPosts(username)
-            if (posts.isNotEmpty()) postDao.insertAll(posts)
-            _addLoading.value = false
-            onDone()
+            TeleMirrorApi.fetchChannelInfo(username).fold(
+                onSuccess = { info ->
+                    channelDao.upsert(info)
+                    val posts = TeleMirrorApi.fetchPosts(username)
+                    if (posts.isNotEmpty()) postDao.insertAll(posts)
+                    _addLoading.value = false
+                    onDone()
+                },
+                onFailure = { e ->
+                    _addLoading.value = false
+                    _addError.value = e.message
+                }
+            )
         }
     }
 
@@ -56,25 +61,47 @@ class AppViewModel(private val app: TeleMirrorApp) : ViewModel() {
         channelDao.delete(username)
     }
 
+    // ─── Posts ───
     fun postsFor(username: String): StateFlow<List<Post>> =
         postDao.byChannel(username)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _refreshing = MutableStateFlow(false)
     val refreshing: StateFlow<Boolean> = _refreshing
-
     fun refreshChannel(username: String) = viewModelScope.launch {
         _refreshing.value = true
-        val posts = TeleMirrorApi.fetchPosts(username)
-        if (posts.isNotEmpty()) postDao.insertAll(posts)
-        _refreshing.value = false
+        try {
+            val posts = TeleMirrorApi.fetchPosts(username)
+            if (posts.isNotEmpty()) postDao.insertAll(posts)
+        } finally { _refreshing.value = false }
     }
 
-    fun clearCache() = viewModelScope.launch { postDao.clearAll() }
+    // ─── Saved Note ───
+    val savedNote: StateFlow<SavedNote?> = noteDao.get()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    fun saveNote(content: String) = viewModelScope.launch {
+        if (content.isBlank()) noteDao.clear()
+        else noteDao.upsert(SavedNote(content = content))
+    }
+    fun clearNote() = viewModelScope.launch { noteDao.clear() }
 
+    // ─── Settings actions ───
+    fun clearCache() = viewModelScope.launch { postDao.clearAll() }
     fun clearAll() = viewModelScope.launch {
         postDao.clearAll()
         channelDao.all().firstOrNull()?.forEach { channelDao.delete(it.username) }
+    }
+
+    // ─── Diagnose ───
+    private val _diagnose = MutableStateFlow("")
+    val diagnose: StateFlow<String> = _diagnose
+    private val _diagnosing = MutableStateFlow(false)
+    val diagnosing: StateFlow<Boolean> = _diagnosing
+    fun runDiagnose() = viewModelScope.launch {
+        _diagnosing.value = true
+        _diagnose.value = "در حال تست…"
+        _diagnose.value = TeleMirrorApi.diagnose()
+        _diagnosing.value = false
     }
 
     private fun normalizeUsername(input: String): String? {
@@ -90,7 +117,6 @@ class AppViewModel(private val app: TeleMirrorApp) : ViewModel() {
 
 class TeleRoxyViewModel(private val app: TeleMirrorApp) : ViewModel() {
     private val dao = app.db.dnsDao()
-
     val configs: StateFlow<List<DnsConfig>> = dao.all()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -102,9 +128,9 @@ class TeleRoxyViewModel(private val app: TeleMirrorApp) : ViewModel() {
     fun scan() = viewModelScope.launch {
         _scanning.value = true
         _progress.value = "در حال اسکن DNSها..."
-        val results = TeleRoxyEngine.scanAll()
-        results.forEach { dao.upsert(it) }
-        _progress.value = "${results.size} DNS موفق ذخیره شد"
+        val r = TeleRoxyEngine.scanAll()
+        r.forEach { dao.upsert(it) }
+        _progress.value = "${r.size} DNS موفق ذخیره شد"
         _scanning.value = false
     }
 
@@ -112,25 +138,19 @@ class TeleRoxyViewModel(private val app: TeleMirrorApp) : ViewModel() {
         _scanning.value = true
         _progress.value = "در حال تست $address..."
         val cfg = TeleRoxyEngine.testDns(address.trim(), "Custom")
-        if (cfg != null) {
-            dao.upsert(cfg)
-            _progress.value = "✅ $address تأیید شد"
-        } else {
-            _progress.value = "❌ $address ناموفق"
-        }
+        if (cfg != null) { dao.upsert(cfg); _progress.value = "✅ $address تأیید شد" }
+        else _progress.value = "❌ $address ناموفق"
         _scanning.value = false
     }
 
     fun activate(config: DnsConfig) = viewModelScope.launch {
-        dao.deactivateAll()
-        dao.activate(config.dnsAddress)
+        dao.deactivateAll(); dao.activate(config.dnsAddress)
         NetworkConfig.activeDns = config.dnsAddress
         _progress.value = "DNS فعال شد: ${config.dnsAddress}"
     }
 
     fun deactivate() = viewModelScope.launch {
-        dao.deactivateAll()
-        NetworkConfig.activeDns = null
+        dao.deactivateAll(); NetworkConfig.activeDns = null
         _progress.value = "اتصال عادی فعال شد"
     }
 
